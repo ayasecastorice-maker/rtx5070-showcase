@@ -259,8 +259,8 @@ function Studio() {
                   target="_blank" rel="noopener noreferrer">{face} ↗</a>
               ))}
             </nav>
-            <a href={import.meta.env.BASE_URL + 'reference/rtx5070-fe-views.png'} target="_blank" rel="noopener noreferrer">
-              <img src={import.meta.env.BASE_URL + 'reference/rtx5070-fe-views.png'}
+            <a href={import.meta.env.BASE_URL + 'reference/rtx5070-fe-views.png?v=fe-casting-2'} target="_blank" rel="noopener noreferrer">
+              <img src={import.meta.env.BASE_URL + 'reference/rtx5070-fe-views.png?v=fe-casting-2'}
                 width="1440" height="1070" alt="本站模型的六面正投影，点击查看原尺寸" />
             </a>
           </>}

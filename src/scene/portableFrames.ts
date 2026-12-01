@@ -12,7 +12,7 @@ const anchors = mappings['./bakedAnchors.json']
 function readSequence(name: 'hero' | 'explode', expected: number): Sequence | undefined {
   const frames = paths
     .filter((path) => path.startsWith('/public/frames/' + name + '/'))
-    .map((path) => import.meta.env.BASE_URL + path.slice('/public/'.length) + '?v=fe-curves-1')
+    .map((path) => import.meta.env.BASE_URL + path.slice('/public/'.length) + '?v=fe-casting-2')
   if (frames.length !== expected) return undefined
   return { frames, anchors: name === 'explode' ? anchors : undefined }
 }

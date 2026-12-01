@@ -26,17 +26,23 @@ export function milledContour(path: T.Path, hole = false) {
     },
     // An elliptical quarter-round meets the vertical return and horizontal
     // land tangentially. Analytic normals are independent of facet aspect ratio.
-    round(width: number, rise: number, top: number) {
+    round(width: number, rise: number, top: number, facet = 0) {
       const pos: number[] = [], uv: number[] = [], normals: number[] = [], index: number[] = []
-      const count = points.length, samples = 10
+      // The window was bevel-cut between two small tool radii. Duplicate the
+      // 45-degree normal across the straight land to keep both joins tangent.
+      const count = points.length, fillet = 1 - facet
+      const samples = facet ? 11 : 10
       for (let j = 0; j <= samples; j++) {
-        const angle = j / samples * Math.PI / 2
+        const upper = facet > 0 && j > 5
+        const angle = (j - (upper ? 1 : 0)) * Math.PI / 20
         const s = Math.sin(angle), c = Math.cos(angle)
+        const offset = width * (fillet * (1 - c) + (upper ? facet : 0))
+        const z = top - rise * (fillet * (1 - s) + (upper || !facet ? 0 : facet))
         for (let i = 0; i < count; i++) {
-          const p = points[i].clone().addScaledVector(offsets[i], width * (1 - c))
+          const p = points[i].clone().addScaledVector(offsets[i], offset)
           const normal = offsets[i].clone().normalize()
           const n = new T.Vector3(-normal.x * rise * c, -normal.y * rise * c, width * s).normalize()
-          pos.push(p.x, p.y, top - rise * (1 - s))
+          pos.push(p.x, p.y, z)
           uv.push(p.x * .46, p.y * .46)
           normals.push(n.x, n.y, n.z)
           if (j === samples) continue
@@ -153,7 +159,7 @@ export function formedFace(shape: T.Shape, top: number, relief: Relief, curveSeg
 
 // One periodically tiled height field drives both slope and roughness, so
 // the fine cutting marks modulate reflected light rather than painting it on.
-export function machiningMaps() {
+export function machiningMaps(brushFraction = 1) {
   const width = 256, height = 256
   let seed = 817141
   const random = () => {
@@ -168,7 +174,7 @@ export function machiningMaps() {
     for (let x = 0; x < width; x++) {
       const t = x * offsets.length / width
       const grain = T.MathUtils.lerp(offsets[Math.floor(t)], offsets[(Math.floor(t) + 1) % offsets.length], t % 1)
-      const h = line * 0.60 + grain * 0.36 + (random() - 0.5) * 0.04
+      const h = (line * .60 + grain * .36) * brushFraction + (random() - .5) * (1 - .96 * brushFraction)
       const i = y * width + x
       heightField[i] = h
       roughness.fill(Math.round(203 + 31 * h), i * 4, i * 4 + 3)
@@ -202,14 +208,17 @@ export function machiningMaps() {
 
 // A folded aluminum fin has two blackened cheeks and a short exposed,
 // chamfered edge facing the viewer. Long parallel edges share their draw call.
-export function foldedFin(halfHeight: number, trailingOffset = 0) {
+export function foldedFin(halfHeight: number, throughFlow: boolean) {
+  // Above the PCB only the shallow ribs of the backplate run vertically.
+  // The deep bank below the PCB runs lengthwise to the bracket instead.
+  const back = throughFlow ? -.202 : .200
   const section = [
-    [-0.0071, -0.202], [0.0071, -0.202], [0.0071, 0.204],
+    [-0.0071, back], [0.0071, back], [0.0071, 0.204],
     [0.0040, 0.219], [-0.0013, 0.223], [-0.0060, 0.216], [-0.0071, 0.203],
   ]
   // A shallow lean across the depth narrows the straight-on sightline through
   // the open exhaust. Looking along the passages still reveals the far rotor.
-  for (const point of section) point[0] += trailingOffset * Math.max(0, (.204 - point[1]) / .406)
+  if (throughFlow) for (const point of section) point[0] += .027 * Math.max(0, (.204 - point[1]) / .406)
   const pos: number[] = [], colors: number[] = []
   const finish = [0.05, 0.048, 0.35, 0.98, 0.82, 0.21, 0.043]
   for (let i = 0; i < section.length; i++) {

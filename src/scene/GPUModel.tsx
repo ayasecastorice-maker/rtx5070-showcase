@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { fanBladePoint } from './fanProfile'
+import { edgeContacts, contactPitch, contactWidth, contactRoot, contactEnd, edgeBanks, bevelStart, insertionEdge, tabOutline } from './pcieEdge'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { createThermalUniforms, finishSurface, type StudioPreset } from './shaders'
@@ -68,12 +69,17 @@ function turnedHub() {
     profile.push([radius, .106 + .0025 * (1 - (radius / .285) ** 2)])
   }
   const cap = turnedProfile(profile, 112)
-  // On a turned disk the brush direction goes around the spindle. Polar UVs
-  // let the anisotropic finish carry the highlight continuously around the cap.
+  // The derivative of the lathe position in the angular direction gives the
+  // polishing tangent, including at the UV seam and each copy of the pole.
+  // Derivatives reconstructed from a triangle's polar UVs jump at every spoke.
   const uv = cap.getAttribute('uv'), pos = cap.getAttribute('position')
+  const tangents = new Float32Array(4 * uv.count)
   for (let i = 0; i < uv.count; i++) {
+    const angle = turn * uv.getX(i)
+    tangents.set([Math.cos(angle), Math.sin(angle), 0, -1], 4 * i)
     uv.setY(i, Math.hypot(pos.getX(i), pos.getY(i)) / .298)
   }
+  cap.setAttribute('tangent', new T.BufferAttribute(tangents, 4))
   return cap
 }
 
@@ -82,7 +88,8 @@ function turningMarks() {
   // Filtering the fine ridges prevents interference patterns at page scale.
   const size = 256, rows = new Uint8Array(size * 4)
   for (let i = 0; i < size; i++) {
-    const slope = .22 * Math.sin(turn * 39 * i / size)
+    const radialPhase = turn * i / size
+    const slope = .16 * Math.sin(61 * radialPhase) + .045 * Math.sin(97 * radialPhase)
     const length = Math.hypot(1, slope)
     rows.set([128, Math.round(127.5 * (1 + slope / length)), Math.round(127.5 * (1 + 1 / length)), 255], i * 4)
   }
@@ -166,10 +173,18 @@ function batch(group: T.Group) {
     if (!(child instanceof T.Mesh) || Array.isArray(child.material)) continue
     child.updateMatrix()
     const original = child.geometry as T.BufferGeometry
-    const geometry = original.index ? original.toNonIndexed() : original.clone()
+    const geometry = original.clone()
+    // Keep shared vertices on curved faces. Expanding the fans and casting to
+    // triangle soup multiplies the buffer size and repeats vertex shading.
+    if (!geometry.index) {
+      const count = geometry.getAttribute('position').count
+      const indices = count > 65535 ? new Uint32Array(count) : new Uint16Array(count)
+      for (let i = 0; i < count; i++) indices[i] = i
+      geometry.setIndex(new T.BufferAttribute(indices, 1))
+    }
     geometry.applyMatrix4(child.matrix)
     for (const key of Object.keys(geometry.attributes))
-      if (!['position', 'normal', 'uv', 'color'].includes(key)) geometry.deleteAttribute(key)
+      if (!['position', 'normal', 'uv', 'color', 'tangent'].includes(key)) geometry.deleteAttribute(key)
     if (!geometry.attributes.uv)
       geometry.setAttribute(
         'uv',
@@ -230,7 +245,7 @@ function axialBlade() {
   const pos: number[] = [], colors: number[] = [], uvs: number[] = [], index: number[] = []
   const spans = 24, halfSection = 13, ring = halfSection * 2
   for (let row = 0; row <= spans; row++) {
-    const span = row / spans
+    const span = .5 - .5 * Math.cos(Math.PI * row / spans)
     for (let j = 0; j < ring; j++) {
       // Close the section around its nose, sampling more densely at the edges.
       const chord = .5 - .5 * Math.cos(j * Math.PI / halfSection)
@@ -238,7 +253,10 @@ function axialBlade() {
       const [x, y, z] = fanBladePoint(span, chord, underside)
       pos.push(x, y, z)
       uvs.push(x * 2.1, y * 2.1)
-      const shadow = underside ? .13 : 1 - .48 * chord ** 3 * (1 - .55 * span)
+      // Keep the leading radius lit continuously as the surface turns away.
+      const shadow = underside
+        ? .22 + .78 * (1 - Math.min(1, chord / .095)) ** 2
+        : 1 - .38 * chord ** 3 * (1 - .48 * span)
       colors.push(shadow, shadow, shadow)
       if (row === spans) continue
       const a = row * ring + j, b = row * ring + (j + 1) % ring
@@ -284,15 +302,22 @@ function ventOutline(side: number) {
   return p
 }
 
-function insertOutline(side: number) {
+// This edge is shared by the infinity frame and its inset. On the real card
+// the graphite folds onto the long edge; no silver rail crosses the triangle.
+function traceWaist(p: T.Path, side: number, clearance = 0) {
+  const x = (n: number) => side * n, y = (n: number) => side * (n + clearance)
+  p.bezierCurveTo(x(1.109), x(1.034), x(1.048), y(1.009), x(.976), y(.942))
+  p.lineTo(x(.120), y(.150))
+  p.quadraticCurveTo(0, y(.039), x(-.120), y(.150))
+  p.lineTo(x(-.976), y(.942))
+  p.bezierCurveTo(x(-1.048), y(1.009), x(-1.109), x(1.034), x(-1.205), x(1.034))
+}
+
+function insertOutline(side: number, clearance = 0) {
   const p = new T.Shape()
-  p.moveTo(-1.080, side * 0.983)
-  p.lineTo(1.080, side * 0.983)
-  p.quadraticCurveTo(1.036, side * 0.976, 0.984, side * 0.936)
-  p.lineTo(0.082, side * 0.107)
-  p.quadraticCurveTo(0, side * 0.033, -0.082, side * 0.107)
-  p.lineTo(-0.984, side * 0.936)
-  p.quadraticCurveTo(-1.036, side * 0.976, -1.080, side * 0.983)
+  p.moveTo(side * 1.205, side * 1.034)
+  traceWaist(p, side, clearance)
+  p.closePath()
   return p
 }
 
@@ -337,8 +362,8 @@ function pocketWall(contour: ReturnType<typeof milledContour>, base: number, rim
   return wall
 }
 
-function faceInsert(group: T.Group, side: number, finish: Metal, base: number, top: number, scale: number) {
-  const outline = insertOutline(side), boundary = milledContour(outline)
+function faceInsert(group: T.Group, side: number, finish: Metal, base: number, top: number) {
+  const outline = insertOutline(side, .007), boundary = milledContour(outline)
   const edge = .008
   const cap = formedFace(new T.Shape(boundary.at(edge)), top, insertRelief)
   const wall = pocketWall(boundary, base, top - edge, insertRelief)
@@ -350,28 +375,37 @@ function faceInsert(group: T.Group, side: number, finish: Metal, base: number, t
       const x = pos.getX(i), y = pos.getY(i)
       uv.setXY(i, (ca * x + sa * y) * .47, (-sa * x + ca * y) * .62)
     }
-    add(group, geometry, finish).scale.set(scale, scale, 1)
+    add(group, geometry, finish)
   }
-  add(group, new T.ShapeGeometry(outline), finish, 0, 0, base).scale.set(scale, scale, 1)
+  add(group, new T.ShapeGeometry(outline), finish, 0, 0, base)
 }
 
 function frontHousing(frame: T.Group, land: Metal, chamfer: Metal, reveal: Metal) {
   const outside = new T.Shape()
-  roundedPath(outside, -2.574, -1.034, 5.148, 2.068, 0.281)
-  const rim = milledContour(outside)
-  const faceZ = .318, top = new T.Shape(rim.at(.034))
-  function round(contour: ReturnType<typeof milledContour>, width: number, rise: number, finish: Metal) {
-    add(frame, pocketWall(contour, .212, faceZ - rise, frameRelief), reveal)
-    add(frame, formSurface(contour.round(width, rise, faceZ), frameRelief), finish)
+  // Follow both outer lobes and the four arms as one die casting. The
+  // embossed center vanishes into the flat perimeter of each cooling window.
+  outside.moveTo(1.205, 1.034)
+  for (const side of [1, -1]) {
+    traceWaist(outside, side)
+    const x = (n: number) => -side * n, y = (n: number) => side * n
+    outside.lineTo(x(2.293), y(1.034))
+    outside.bezierCurveTo(x(2.448), y(1.034), x(2.574), y(.908), x(2.574), y(.753))
+    outside.lineTo(x(2.574), y(-.753))
+    outside.bezierCurveTo(x(2.574), y(-.908), x(2.448), y(-1.034), x(2.293), y(-1.034))
+    outside.lineTo(x(1.205), y(-1.034))
   }
-  round(rim, .034, .037, chamfer)
+  const rim = milledContour(outside)
+  const faceZ = .318, top = new T.Shape(rim.at(.011))
+  function round(contour: ReturnType<typeof milledContour>, width: number, rise: number, finish: Metal, facet = 0) {
+    add(frame, pocketWall(contour, .212, faceZ - rise, frameRelief), reveal)
+    add(frame, formSurface(contour.round(width, rise, faceZ, facet), frameRelief), finish)
+  }
+  round(rim, .011, .016, land)
   for (const side of [-1, 1]) {
-    const vent = ventOutline(side), insert = insertOutline(side)
-    outside.holes.push(vent, insert)
-    const window = milledContour(vent, true), pocket = milledContour(insert, true)
-    top.holes.push(new T.Path(window.at(.027)), new T.Path(pocket.at(.011)))
-    round(window, .027, .040, chamfer)
-    round(pocket, .011, .019, land)
+    const vent = ventOutline(side), window = milledContour(vent, true)
+    outside.holes.push(vent)
+    top.holes.push(new T.Path(window.at(.046)))
+    round(window, .046, .044, chamfer, .69)
   }
   add(frame, formedFace(top, faceZ, frameRelief), land)
   add(frame, new T.ShapeGeometry(outside), reveal, 0, 0, .212)
@@ -403,7 +437,7 @@ function fanHousing(back: T.Group, land: Metal, bevel: Metal, reveal: Metal, ins
       lip.push([inletRadius - (inletRadius-runningRadius) * Math.cos(angle), .279 + .020 * Math.sin(angle)])
     }
     add(casting, turnedProfile(lip, 96), reveal, x)
-    faceInsert(casting, side, inset, .242, .292, .992)
+    faceInsert(casting, side, inset, .217, .292)
   }
   // The photo with the bracket at left and the PCIe contacts below is
   // obtained by turning the card about X, keeping the terminals at -X.
@@ -416,10 +450,23 @@ function fanHousing(back: T.Group, land: Metal, bevel: Metal, reveal: Metal, ins
 }
 
 function socketProfile(center: number, hdmi: boolean, scale = 1) {
+  // The two small shoulders on the HDMI shell are distinct from the single
+  // diagonal of a full-size DP socket. Round the corners of the stamped lip.
   const profile = hdmi
-    ? [[-.151,-.057],[.151,-.057],[.151,.007],[.113,.057],[-.113,.057],[-.151,.007]]
-    : [[-.160,-.066],[.160,-.066],[.160,.012],[.104,.066],[-.160,.066]]
-  return new T.Shape(profile.map(([x, y]) => new T.Vector2(center + x * scale, -.163 + y * scale)))
+    ? [[-.146,-.054],[.146,-.054],[.146,.018],[.126,.025],[.105,.055],[-.105,.055],[-.126,.025],[-.146,.018]]
+    : [[-.171,-.062],[.171,-.062],[.171,.008],[.115,.062],[-.171,.062]]
+  const corners = profile.map(([x, y]) => new T.Vector2(center + x * scale, -.122 + y * scale))
+  const shape = new T.Shape()
+  for (let i = 0; i < corners.length; i++) {
+    const p = corners[i], before = corners[(i + corners.length - 1) % corners.length], after = corners[(i + 1) % corners.length]
+    const start = p.clone().addScaledVector(before.clone().sub(p).normalize(), .008 * scale)
+    const end = p.clone().addScaledVector(after.clone().sub(p).normalize(), .008 * scale)
+    if (i === 0) shape.moveTo(start.x, start.y)
+    else shape.lineTo(start.x, start.y)
+    shape.quadraticCurveTo(p.x, p.y, end.x, end.y)
+  }
+  shape.closePath()
+  return shape
 }
 
 function connectorBracket(back: T.Group, steel: Metal, edge: Metal, dark: Metal, tongue: Metal, gold: Metal) {
@@ -433,34 +480,87 @@ function connectorBracket(back: T.Group, steel: Metal, edge: Metal, dark: Metal,
     [1.535,-.110],[1.424,-.110],[1.337,-.025],[1.337,.021],[1.424,.108],[1.535,.108],
     [1.535,.267],[1.397,.267],[1.359,.328],[.959,.328],[.919,.369],[-1.03,.369],
   ].map(([u, w]) => new T.Vector2(u, w)))
+  // The sockets and fins sit on the drawn-in face of a single stamping. A
+  // rolled shoulder blends its floor into the flat retention fingers.
+  const draw = new T.Shape()
+  roundedPath(draw, -.944, -.316, 1.887, .641, .078)
+  const shoulder = milledContour(draw)
+  const tray = new T.Shape(shoulder.at(.024))
+  perimeter.holes.push(draw)
+  add(bracket, shoulder.bevel([[0,.031],[.004,.030],[.009,.027],[.016,.019],[.021,.015],[.024,.014]]), steel)
   for (let i = 0; i < 4; i++) {
-    const u = -.750 + i * .471, hdmi = i === 3
+    const u = -.646 + i * .441, hdmi = i === 3
     const aperture = socketProfile(u, hdmi, 1.085)
-    perimeter.holes.push(aperture)
+    tray.holes.push(aperture)
     const shell = socketProfile(u, hdmi, 1.045)
     shell.holes.push(socketProfile(u, hdmi, .95))
-    add(bracket, machined(shell, .076, .001), edge, 0, 0, -.054)
-    add(bracket, new T.ShapeGeometry(aperture), dark, 0, 0, -.071)
-    slab(bracket, tongue, u, -.167, -.040, .232, .014, .048)
-    for (let pin = 0; pin < 10; pin++) {
-      slab(bracket, gold, u - .099 + pin * .022, -.159, -.038, .007, .002, .032)
+    add(bracket, machined(shell, .084, .0015), edge, 0, 0, -.079)
+    add(bracket, new T.ShapeGeometry(aperture), dark, 0, 0, -.083)
+    const tongueY = hdmi ? -.124 : -.112
+    const tongueWidth = hdmi ? .192 : .230
+    slab(bracket, tongue, u, tongueY, -.044, tongueWidth, .013, .071, .0025)
+    // The contact rows lie on opposite sides of the insulating tongue.
+    // Both sit behind its leading edge and alternate across the port.
+    for (let row = 0; row < 2; row++) {
+      const count = hdmi && row === 1 ? 9 : 10
+      const pitch = (tongueWidth - .028) / 10
+      for (let contact = 0; contact < count; contact++) {
+        const x = u + (contact - (count - 1) / 2 + (hdmi ? 0 : row * .5 - .25)) * pitch
+        slab(bracket, gold, x, tongueY + (row ? .0064 : -.0064), -.044, .0046, .0018, .048)
+      }
     }
+    const ventX = -.587 + i * .397
     const vent = new T.Path()
-    roundedPath(vent, u - .189, -.021, .378, .325, .012)
-    perimeter.holes.push(vent)
-    for (let rib = 0; rib < 9; rib++)
-      slab(bracket, edge, u - .163 + rib * .041, .140, -.052, .009, .341, .066)
+    roundedPath(vent, ventX - .180, .006, .360, .284, .013)
+    tray.holes.push(vent)
+    for (let rib = 0; rib < 11; rib++)
+      slab(bracket, edge, ventX + (rib - 5) * .032, .149, -.058, .007, .290, .102)
+  }
+  slab(bracket, dark, 0, .148, -.125, 1.70, .301, .010)
+  for (const u of [-.843, .849]) {
+    for (const w of [-.240, .248]) {
+      const bore = new T.Path()
+      bore.absarc(u, w, .048, 0, turn, true)
+      tray.holes.push(bore)
+      add(bracket, turnedProfile([[.048,.014],[.046,.013],[.040,.006],[.038,.005]], 32), edge, u, w)
+      add(bracket, cylinder(.043, .010, 32), dark, u, w, .000)
+      add(bracket, torxHead().rotateY(Math.PI), edge, u, w, .005)
+    }
   }
   add(bracket, new T.ExtrudeGeometry(perimeter, {
-    depth: .031, curveSegments: 4, bevelEnabled: true, bevelSize: .0032, bevelThickness: .0032, bevelSegments: 1,
-  }), steel)
-  slab(bracket, dark, -.043, .139, -.095, 1.91, .351, .010)
-  for (const u of [-.959, .883]) {
-    for (const w of [-.268, .288])
-      add(bracket, torxHead().rotateY(Math.PI), edge, u, w, .032)
-  }
-  // The short return folds outward at the end opposite the retention fingers.
-  slab(bracket, steel, -1.025, .006, .107, .025, .70, .213, .007)
+    depth: .014, curveSegments: 6, bevelEnabled: false,
+  }), steel, 0, 0, .017)
+  add(bracket, new T.ExtrudeGeometry(tray, {
+    depth: .011, curveSegments: 6, bevelEnabled: false,
+  }), steel, 0, 0, .003)
+  // A two-slot mounting flange folds toward the chassis. Its open-ended
+  // retention notch and through-hole are visible when viewed down the card.
+  const flange = new T.Shape()
+  flange.moveTo(-.340, .045)
+  flange.lineTo(.367, .045)
+  flange.lineTo(.367, .202)
+  flange.quadraticCurveTo(.367, .216, .352, .216)
+  flange.lineTo(.218, .216)
+  flange.lineTo(.218, .148)
+  flange.absarc(.169, .148, .049, 0, Math.PI, true)
+  flange.lineTo(.120, .216)
+  flange.lineTo(-.326, .216)
+  flange.quadraticCurveTo(-.340, .216, -.340, .202)
+  flange.closePath()
+  const hole = new T.Path()
+  hole.absellipse(-.162, .145, .042, .053, 0, turn, true, 0)
+  flange.holes.push(hole)
+  const foldBasis = new T.Matrix4().makeBasis(v(0,1,0), v(0,0,1), v(1,0,0))
+  add(bracket, new T.ExtrudeGeometry(flange, {
+    depth: .014, bevelEnabled: false, curveSegments: 12,
+  }).applyMatrix4(foldBasis), steel, -1.058)
+  const fold = new T.Shape()
+  fold.absarc(-1.030, .045, .028, Math.PI, 1.5 * Math.PI, false)
+  fold.absarc(-1.030, .045, .014, 1.5 * Math.PI, Math.PI, true)
+  fold.closePath()
+  add(bracket, new T.ExtrudeGeometry(fold, {
+    depth: .707, bevelEnabled: false, curveSegments: 10,
+  }).rotateX(Math.PI / 2), steel, 0, .367)
   batch(bracket)
   back.add(bracket)
 }
@@ -587,24 +687,43 @@ function enclosureEdges(frame: T.Group, finish: Metal, panel: Metal, socket: Met
   ))
   connector.position.set(connectorX, connectorY, -.065)
   const housing = new T.Shape()
-  roundedPath(housing, -.184, -.102, .368, .204, .012)
+  roundedPath(housing, -.184, -.100, .368, .187, .009)
+  // The keyed power wells have a thin shared web. The smaller signal
+  // contacts sit deeper in a single oblong opening on the logo side.
+  const keySides = [[1, 1, 1, 1, -1, 1], [1, 1, 1, 0, -1, 1]]
   for (let row = 0; row < 2; row++) {
     for (let col = 0; col < 6; col++) {
-      const u = (col - 2.5) * .056, w = -.036 + row * .056
+      const u = (col - 2.5) * .058, w = -.015 + row * .058
       const cavity = new T.Path()
-      roundedPath(cavity, u - .021, w - .021, .042, .042, .003)
+      const k = keySides[row][col], radius = .026
+      cavity.moveTo(u - radius, w + radius)
+      cavity.lineTo(u + radius, w + radius)
+      cavity.lineTo(u + radius, w - radius + (k > 0 ? .010 : 0))
+      if (k > 0) cavity.lineTo(u + radius - .010, w - radius)
+      cavity.lineTo(u - radius + (k < 0 ? .010 : 0), w - radius)
+      if (k < 0) cavity.lineTo(u - radius, w - radius + .010)
+      cavity.closePath()
       housing.holes.push(cavity)
-      slab(connector, pin, u, w, -.045, .012, .012, .033)
+      slab(connector, pin, u, w, -.043, .012, .012, .043)
+      const lead = new T.CylinderGeometry(.0038, .0085, .007, 4).rotateY(Math.PI / 4).rotateX(Math.PI / 2)
+      add(connector, lead, pin, u, w, -.018)
     }
   }
+  const signalBay = new T.Path()
+  roundedPath(signalBay, -.096, -.087, .192, .034, .003)
+  housing.holes.push(signalBay)
   for (let col = 0; col < 4; col++) {
-    const sense = new T.Path()
-    roundedPath(sense, -.066 + col * .038, .064, .019, .014, .002)
-    housing.holes.push(sense)
+    slab(connector, pin, (col - 1.5) * .038, -.070, -.048, .006, .006, .028)
   }
   add(connector, new T.ExtrudeGeometry(housing, {
-    depth: .043, bevelEnabled: true, bevelSize: .0015, bevelThickness: .0015, bevelSegments: 1, curveSegments: 3,
-  }), socket, 0, 0, -.043)
+    depth: .058, bevelEnabled: true, bevelSize: .0007, bevelThickness: .0011, bevelSegments: 1, curveSegments: 4,
+  }), socket, 0, 0, -.058)
+  const lock = new T.Shape([
+    [.086,-.063],[.110,-.063],[.110,-.045],[.105,-.044],[.088,-.013],[.086,-.013],
+  ].map(([y, z]) => new T.Vector2(y, z)))
+  const lockBasis = new T.Matrix4().makeBasis(v(0,1,0), v(0,0,1), v(1,0,0))
+  add(connector, new T.ExtrudeGeometry(lock, { depth: .083, bevelEnabled: false })
+    .applyMatrix4(lockBasis), socket, -.0415)
   slab(connector, dark, 0, 0, -.073, .367, .200, .014)
   batch(connector)
   frame.add(connector)
@@ -643,11 +762,18 @@ export function createDevice() {
   }
   brush.normal.repeat.setScalar(3.4)
   brush.roughness.repeat.setScalar(3.4)
-  const frameMetal = brushedMetal('#737275', 0.47, 0.40, 0.075)
-  const faceMetal = brushedMetal('#89898b', 0.47, 0.48, 0.083)
-  const upperInsert = brushedMetal('#5e5e61', 0.52, 0.62, 0.088)
-  const lowerInsert = brushedMetal('#474749', 0.55, 0.58, 0.093)
-  const cut = metal('#9c9b98', 0.97, 0.27, true)
+  const frameMetal = brushedMetal('#565659', 0.47, 0.33, 0.064)
+  const faceMetal = brushedMetal('#626165', 0.47, 0.36, 0.064)
+  // The graphite infill is fine-grained anodized metal on both sides of the
+  // waist. Its two panels take different highlights from the curved surfaces.
+  const bead = machiningMaps(.10)
+  textures.push(bead.normal, bead.roughness)
+  bead.normal.repeat.setScalar(4.2)
+  bead.roughness.repeat.setScalar(4.2)
+  const graphiteInsert = brushedMetal('#404043', .57, .12, .21)
+  graphiteInsert.normalMap = bead.normal
+  graphiteInsert.roughnessMap = bead.roughness
+  const cut = metal('#828184', 0.93, 0.32, true)
   const gunmetal = metal('#424746', 0.90, 0.33, true)
   const black = metal('#171a19', 0.46, 0.45, true)
   const darkEdge = metal('#2b2e2b', 0.69, 0.29, true)
@@ -656,18 +782,21 @@ export function createDevice() {
   finsMetal.userData.xrayDensity = 0.022
   const finBed = metal('#0e0e0f', 0.97, 0.85, true)
   finBed.userData.xrayDensity = 0.055
-  const blade = metal('#232426', 0.09, 0.46, true, 'impeller')
+  const blade = metal('#212225', .065, .52, true, 'impeller')
   blade.vertexColors = true
   blade.normalMap = bladeGrain()
   blade.normalScale.setScalar(.18)
   textures.push(blade.normalMap)
   const rotorBand = metal('#202125', .16, .47, true)
-  const intakeFins = metal('#222326', .74, .58, true)
-  intakeFins.envMapIntensity = .24
-  const hub = brushedMetal('#343639', 0.41, 0.80, 0.56)
+  const intakeFins = metal('#2a2b2e', .83, .60, true, 'fin')
+  intakeFins.vertexColors = true
+  const hub = brushedMetal('#43464b', .32, .90, .40)
+  hub.roughnessMap = null
   hub.normalMap = turningMarks()
   textures.push(hub.normalMap)
   const backFinish = brushedMetal('#39393b', 0.56, 0.22, 0.048)
+  backFinish.normalMap = bead.normal
+  backFinish.roughnessMap = bead.roughness
   const heatPipeFinish = metal('#393633', 0.89, 0.47)
   const pcb = metal('#192824', 0.36, 0.46)
   const circuit = metal('#60604a', 0.73, 0.42)
@@ -709,15 +838,16 @@ export function createDevice() {
   for (const side of [-1, 1]) {
     // The graphite inserts sit below the brushed metal lip. Their rounded tips
     // leave a narrow bridge just visible where the four diagonals meet.
-    const finish = side > 0 ? upperInsert : lowerInsert
-    faceInsert(frame, side, finish, .232, .289, .983)
+    faceInsert(frame, side, graphiteInsert, .222, .289)
     add(frame, new T.ShapeGeometry(insertOutline(side)), darkEdge, 0, 0, .217)
-    for (let i = 0; i < 71; i++) {
-      const x = 0.085 + i * 0.0343
+    for (let i = 0; i < 75; i++) {
+      const x = 0.085 + i * 0.0324
       const corner = Math.max(0, x - 2.236)
       const outerLimit = 0.722 + Math.sqrt(Math.max(0, 0.256 ** 2 - corner ** 2))
       const halfHeight = Math.min(outerLimit, x * 0.952 + 0.030)
-      add(cooler, foldedFin(halfHeight, side > 0 ? .0165 : 0), finsMetal, side * x, 0, 0.015)
+      // The open stack still transmits along the channels, but its depth
+      // masks the far rotor when viewed square-on from this face.
+      add(cooler, foldedFin(halfHeight, side > 0), finsMetal, side * x, 0, 0.015)
     }
   }
   // This inner return closes the fin-face housing when the frame lifts clear.
@@ -729,25 +859,43 @@ export function createDevice() {
   const throughFlow = new T.Path()
   throughFlow.absarc(1.505, 0, 0.912, 0, turn, true)
   plenum.holes.push(throughFlow)
-  add(cooler, machined(plenum, 0.012, 0.002), finBed, 0, 0, 0.216)
+  // This plate clears the assembled PCB (z=.222) beneath the closed bank.
+  // The punched through-flow passage stays open under the tail impeller.
+  add(cooler, machined(plenum, 0.012, 0.002), finBed, 0, 0, .216)
   // Seen through the fan nearest the bracket, these channels run lengthwise
-  // into the I/O exhaust. Their thin leading edges stay behind the rotating vanes.
+  // into the I/O exhaust. Give their sheltered sides the same cavity response
+  // as the through-flow fins. Only the narrow edges catch the studio key.
+  const channel = new T.BoxGeometry(1, .009, .218)
+  const normals = channel.getAttribute('normal'), vertices = channel.getAttribute('position')
+  const cavityColors = []
+  for (let i = 0; i < normals.count; i++) {
+    const factor = normals.getZ(i) < -.5 ? .135 : vertices.getZ(i) < 0 ? .075 : .025
+    cavityColors.push(factor, factor, factor)
+  }
+  channel.setAttribute('color', new T.Float32BufferAttribute(cavityColors, 3))
   for (let row = -25; row <= 25; row++) {
     const y = row * 0.036
     const edge = Math.sqrt(Math.max(0, 0.93 ** 2 - y ** 2))
     const end = -1.505 + edge
-    const rib = slab(cooler, intakeFins, (-2.47 + end) / 2, y, -0.213, end + 2.47, 0.014, 0.18)
-    rib.rotation.x = .105
+    const rib = add(cooler, channel, intakeFins, (-2.47 + end) / 2, y, -.150)
+    rib.scale.x = end + 2.47
+    rib.rotation.x = .045
   }
+  // The closed bank meets a cold plate above the PCB. Between the fins we
+  // see this occluded bed; the separate tail window stays open to daylight.
+  const coldPlate = new T.BoxGeometry(1.91, 1.86, .026)
+  const plateColor = new Float32Array(coldPlate.getAttribute('position').count * 3).fill(.05)
+  coldPlate.setAttribute('color', new T.Float32BufferAttribute(plateColor, 3))
+  add(cooler, coldPlate, intakeFins, -1.51, 0, -.030)
   const railFinish = brushedMetal('#434447', .48, .24, .040)
-  const socketFinish = metal('#525457', .31, .44, true)
+  const socketFinish = metal('#303136', .08, .49, true)
   enclosureEdges(frame, railFinish, black, socketFinish, finBed, edgeGold)
   const nameplate = label(frame, 'GEFORCE RTX', 1.78, -1.050, -.065, .998, .160, 'side', false, 700)
   const markingInk = nameplate.material as Metal
   markingInk.color.set('#a6a7a8')
   const engraving = label(frame, 'RTX 5070', -0.50, -0.646, 0.289, 0.47, 0.083, 'front', false, 500)
   engraving.rotation.z = 0.746
-  conformEngraving(engraving, (x, y) => .0016 + insertRelief(x / .983, y / .983))
+  conformEngraving(engraving, (x, y) => .0016 + insertRelief(x, y))
   const engravingInk = engraving.material as Metal
   engravingInk.color.set('#a09c99')
   engravingInk.metalness = 0.82
@@ -799,12 +947,12 @@ export function createDevice() {
         cooler,
         heatPipeFinish,
         [
-          v(-2.27, y + sign * 0.6, -0.224),
-          v(-1.82, y + sign * 0.72, -0.193),
-          v(-0.46, y + sign * 0.46, -0.15),
-          v(0.5, y + sign * 0.44, -0.15),
-          v(1.67, y + sign * 0.78, -0.192),
-          v(2.3, y + sign * 0.57, -0.22),
+          v(-2.27, y + sign * 0.6, .004),
+          v(-1.82, y + sign * 0.72, .002),
+          v(-0.46, y + sign * 0.46, -.058),
+          v(0.5, y + sign * 0.44, -.049),
+          v(1.67, y + sign * 0.78, .042),
+          v(2.3, y + sign * 0.57, .036),
         ],
         0.033,
       )
@@ -826,28 +974,37 @@ export function createDevice() {
   add(board, machined(pcbOutline, .046, .003), pcb, 0, 0, -.307)
   // Keyed edge fingers project above the frame, with a small black retaining
   // hook beyond the gold contacts. The notch cuts through the substrate itself.
-  const tab = new T.Shape()
-  tab.moveTo(-1.62, 0.90)
-  tab.lineTo(0.346, 0.90)
-  tab.lineTo(0.346, 1.18)
-  tab.lineTo(0.474, 1.18)
-  tab.lineTo(0.474, 1.227)
-  tab.lineTo(0.431, 1.262)
-  tab.lineTo(0.302, 1.262)
-  tab.lineTo(0.302, 1.164)
-  tab.lineTo(0.185, 1.164)
-  tab.lineTo(0.185, 1.31)
-  tab.lineTo(-1.357, 1.31)
-  tab.lineTo(-1.357, 1.181)
-  tab.lineTo(-1.391, 1.181)
-  tab.lineTo(-1.391, 1.31)
-  tab.lineTo(-1.62, 1.31)
-  tab.closePath()
-  add(board, machined(tab, 0.038, 0.003), chip, 0, 0, -0.305)
-  for (const [start, count] of [[-1.604, 7], [-1.341, 48]]) {
-    for (let i = 0; i < count; i++)
-      slab(board, edgeGold, start + i * 0.0318, 1.26, -0.285, 0.020, 0.087, 0.056)
+  const tab = new T.Shape(tabOutline(bevelStart).map(([x, y]) => new T.Vector2(x, y)))
+  const bottom = -.305, top = -.267
+  add(board, new T.ExtrudeGeometry(tab, { depth: top - bottom, bevelEnabled: false }), chip, 0, 0, bottom)
+  // Sweep the exposed laminate bevel across each bank, leaving the key open.
+  const leadIn = new T.Shape([
+    new T.Vector2(-bottom, bevelStart), new T.Vector2(-top, bevelStart),
+    new T.Vector2(-top + .008, insertionEdge), new T.Vector2(-bottom - .008, insertionEdge),
+  ])
+  for (const [x0, x1] of edgeBanks) {
+    const edge = new T.ExtrudeGeometry(leadIn, { depth: x1 - x0, bevelEnabled: false })
+    add(board, edge.rotateY(Math.PI / 2), pcb, x0)
   }
+  // Gold is plated onto each face. The edge between them stays dielectric.
+  const pads: T.Shape[] = []
+  for (const bank of edgeContacts) {
+    for (let i = 0; i < bank.count; i++) {
+      const x = bank.first + i * contactPitch, half = contactWidth / 2
+      const pad = new T.Shape()
+      pad.moveTo(x - half, contactRoot)
+      pad.lineTo(x + half, contactRoot)
+      pad.lineTo(x + half, contactEnd - .003)
+      pad.lineTo(x + half - .002, contactEnd)
+      pad.lineTo(x - half + .002, contactEnd)
+      pad.lineTo(x - half, contactEnd - .003)
+      pad.closePath()
+      pads.push(pad)
+    }
+  }
+  const plating = new T.ShapeGeometry(pads)
+  add(board, plating, edgeGold, 0, 0, top + .0007)
+  add(board, plating.clone(), edgeGold, 0, 0, bottom - .0007)
   const memories: Metal[] = []
   for (const [x, y] of [
     [-0.68, 0.37],

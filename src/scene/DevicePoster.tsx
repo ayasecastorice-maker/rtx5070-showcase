@@ -4,6 +4,7 @@ import type { SceneMode, StudioPreset } from './shaders'
 import { machinedEdge } from './machinedEdge'
 import { viewAngles } from './viewAngles'
 import { softwareRotor } from './softwareRotor'
+import { edgeContacts, contactPitch, contactWidth, contactRoot, contactEnd, edgeBanks, bevelStart, insertionEdge, tabOutline } from './pcieEdge'
 
 // Resolution-independent software renderer for WebGL context loss and first paint.
 // The same local coordinate system is used for the card, orbit, section cuts and labels.
@@ -19,14 +20,15 @@ const leftBay = new Path2D(
 )
 const bays = new Path2D(leftBay)
 bays.addPath(leftBay, new DOMMatrix([-1, 0, 0, 1, 0, 0]))
-const face = new Path2D()
-face.roundRect(-248.5, -98.5, 497, 197, 20.5)
-face.addPath(bays)
-const topInsert = new Path2D('M-107,97 H107 L9,11 Q0,3 -9,11 Z')
-const machinedFace = new Path2D(face)
+const waist = 'C107,98.5 101.3,96.1 94.3,89.7 L11.6,14.3 Q0,3.7 -11.6,14.3 L-94.3,89.7 C-101.3,96.1 -107,98.5 -116.4,98.5'
+const topInsert = new Path2D('M116.4,98.5 ' + waist + ' Z')
+const machinedFace = new Path2D('M116.4,98.5 ' + waist +
+  ' H-221.4 Q-248.5,98.5 -248.5,71.7 V-71.7 Q-248.5,-98.5 -221.4,-98.5 H-116.4' +
+  ' C-107,-98.5 -101.3,-96.1 -94.3,-89.7 L-11.6,-14.3 Q0,-3.7 11.6,-14.3 L94.3,-89.7 C101.3,-96.1 107,-98.5 116.4,-98.5' +
+  ' H221.4 Q248.5,-98.5 248.5,-71.7 V71.7 Q248.5,98.5 221.4,98.5 Z')
+machinedFace.addPath(bays)
 const insertPockets = new Path2D(topInsert)
 insertPockets.addPath(topInsert, new DOMMatrix([1, 0, 0, -1, 0, 0]))
-machinedFace.addPath(insertPockets)
 // The fan face has two round wells set within the same cast-metal loops as the fin face.
 const rearCarrier = new Path2D(bays)
 for (const x of [-139, 139]) {
@@ -36,12 +38,41 @@ for (const x of [-139, 139]) {
 const retentionPlate = new Path2D(
   'M-102,-36 H91 L96,-32 H135 L140,-27 H153 V-11 H142 L134,-2 V2 L142,11 H153 V27 H140 L136,32 H96 L92,36 H-102 Z',
 )
+const mountFlange = new Path2D(
+  'M-34,3.7 H36.7 V20.2 Q36.7,21.6 35.2,21.6 H21.8 V14.8 A4.9,4.9 0 0 0 12,14.8 V21.6 H-32.6 Q-34,21.6 -34,20.2 Z',
+)
+mountFlange.moveTo(-12, 14.5)
+mountFlange.ellipse(-16.2, 14.5, 4.2, 5.3, 0, 0, tau)
+const displayPort = new Path2D('M-16.4,-6.2 H16.4 Q17.1,-6.2 17.1,-5.5 V0.8 L11.5,6.2 H-16.4 Q-17.1,6.2 -17.1,5.5 V-5.5 Q-17.1,-6.2 -16.4,-6.2 Z')
+const hdmiPort = new Path2D('M-14,-5.4 H14 Q14.6,-5.4 14.6,-4.8 V1.8 L12.6,2.5 L10.5,5.5 H-10.5 L-12.6,2.5 L-14.6,1.8 V-4.8 Q-14.6,-5.4 -14,-5.4 Z')
+const powerWells = new Path2D()
+for (const [row, keys] of [[1,1,1,1,-1,1], [1,1,1,0,-1,1]].entries()) {
+  for (const [column, key] of keys.entries()) {
+    const x = (column - 2.5) * 5.8, y = row * 5.8 - 1.5
+    powerWells.moveTo(x - 2.6, y + 2.6)
+    powerWells.lineTo(x + 2.6, y + 2.6)
+    powerWells.lineTo(x + 2.6, y - 2.6 + (key > 0 ? 1 : 0))
+    if (key > 0) powerWells.lineTo(x + 1.6, y - 2.6)
+    powerWells.lineTo(x - 2.6 + (key < 0 ? 1 : 0), y - 2.6)
+    if (key < 0) powerWells.lineTo(x - 2.6, y - 1.6)
+    powerWells.closePath()
+  }
+}
+powerWells.roundRect(-9.6, -8.7, 19.2, 3.4, .3)
 const ioPlate = new Path2D(
   'M-256,-92 H-277 Q-280,-92 -280,-89 L-278,-86 H-259 V151 L-257,157 H-253 L-252,146 V-85 Q-252,-92 -256,-92 Z',
 )
-const connector = new Path2D(
-  'M-157,87 V128 H-136 V121 H-132 V128 H19 V120 H25 V124 H47 L49,118 H42 V109 H28 V87 Z',
-)
+const connector = new Path2D()
+for (const [i, [x, y]] of tabOutline(insertionEdge).entries()) {
+  if (i === 0) connector.moveTo(x * 98, y * 98)
+  else connector.lineTo(x * 98, y * 98)
+}
+connector.closePath()
+const connectorPads = new Path2D()
+for (const bank of edgeContacts)
+  for (let i = 0; i < bank.count; i++)
+    connectorPads.rect((bank.first + i * contactPitch - contactWidth / 2) * 98,
+      contactRoot * 98, contactWidth * 98, (contactEnd - contactRoot) * 98)
 const finTips = new Path2D()
 const finFlanks = new Path2D()
 for (let x = -244; x < 245; x += 3.08) {
@@ -73,7 +104,7 @@ const wallRings = shoulder.map(({radial, axial, inset, z}) =>
     x: x - nx * inset, y: y - ny * inset, z, nx: nx * radial, ny: ny * radial, nz: axial,
   })),
 )
-const insertRows = [5, 20, 43, 66, 81, 85, 89, 92, 95, 97]
+const insertRows = [5, 20, 43, 66, 81, 85, 89, 92, 95, 98.5]
 function insertHeight(y: number) {
   const t = Math.max(0, Math.min(1, (y - 7) / 90))
   const shoulder = Math.max(0, Math.min(1, (y - 81) / 16))
@@ -291,13 +322,15 @@ export default function DevicePoster({ mode, preset }: { mode: SceneMode; preset
         c.fill(connector)
         c.save()
         c.clip(connector)
-        c.fillStyle = grad(c, 0, 116, 0, 128, [
+        c.fillStyle = grad(c, 0, contactRoot * 98, 0, contactEnd * 98, [
           [0, '#70675b'],
           [0.42, '#ac9f87'],
           [0.84, '#e2d5b9'],
           [1, '#897c66'],
         ])
-        for (let i = 0; i < 54; i++) c.fillRect(-155 + i * 3.23, 117, 2.05, 10.3)
+        c.fill(connectorPads)
+        c.fillStyle = '#605a46'
+        c.fillRect(-159, bevelStart * 98, 178, (insertionEdge - bevelStart) * 98)
         c.restore()
         for (let i = 0; i < 6; i++) {
           const a = (i * tau) / 6,
@@ -335,14 +368,7 @@ export default function DevicePoster({ mode, preset }: { mode: SceneMode; preset
         c.setTransform(px * (p1[0] - p0[0]), px * (p1[1] - p0[1]),
           px * (p2[0] - p0[0]), px * (p2[1] - p0[1]), px * p0[0], px * p0[1])
         c.fillStyle = wire ? '#a1b6c2' : '#36352c'
-        c.fillRect(-157, -1.5, 21, 3)
-        c.fillRect(-132, -1.5, 151, 3)
-        c.fillStyle = wire ? '#bacece' : '#9d9377'
-        for (let pin = 0; pin < 54; pin++) {
-          const x = -155 + pin * 3.23
-          if (x > -137 && x < -132) continue
-          c.fillRect(x, 0.85, 2.05, 0.65)
-        }
+        for (const [a, b] of edgeBanks) c.fillRect(a * 98, -1.0, (b-a) * 98, 2)
       }
       function wallShade(nx: number, ny: number, nz = 0) {
         const [vx, vy, toward] = project(nx, ny, nz)
@@ -415,52 +441,67 @@ export default function DevicePoster({ mode, preset }: { mode: SceneMode; preset
           c.scale(-1, -1)
           c.fillStyle = wire ? '#344952' : '#25262a'
           c.fill(retentionPlate)
+          c.save()
+          const fold = pos(-256, -104, travel)
+          const foldU = pos(-256, -104, travel - 1), foldV = pos(-257, -104, travel)
+          c.setTransform(px*(foldU[0]-fold[0]), px*(foldU[1]-fold[1]),
+            px*(foldV[0]-fold[0]), px*(foldV[1]-fold[1]), px*fold[0], px*fold[1])
+          c.fillStyle = wallColor(wallShade(0,-1) + 7)
+          c.fill(mountFlange, 'evenodd')
+          c.restore()
           if (project(-1, 0, 0)[2] <= 0) return
-          rounded(c, -101, -35, 196, 72, 5)
+          rounded(c, -94.4, -31.6, 188.7, 64.1, 7.8)
+          c.fillStyle = grad(c, -30, -38, 30, 38, [[0,'#5b5b5d'], [.55,'#313234'], [1,'#141517']])
+          c.fill()
+          rounded(c, -92, -29.2, 183.9, 59.3, 5.4)
           c.fillStyle = grad(c, -82, -35, 82, 48, [
             [0, '#27282a'], [0.4, '#3e4043'], [0.73, '#252629'], [1, '#494a4c'],
           ])
           c.fill()
-          c.strokeStyle = wire ? '#9cb6c5' : '#55565a'
-          c.lineWidth = 1.3
-          c.stroke()
           for (let k = 0; k < 4; k++) {
-            const u = -75 + k * 46, hdmi = k === 3
-            rounded(c, u - 19, -2, 38, 33, 1.5)
+            const u = -64.6 + k * 44.1, hdmi = k === 3
+            const ventX = -58.7 + k * 39.7
+            rounded(c, ventX - 18, .6, 36, 28.4, 1.3)
             c.fillStyle = '#0a0b0c'
             c.fill()
             c.strokeStyle = wire ? '#7491a2' : '#48484a'
             c.lineWidth = 0.7
             c.stroke()
             c.fillStyle = '#303236'
-            for (let rib = -15; rib < 17; rib += 4.1) c.fillRect(u + rib, -1, 0.9, 31)
-            c.beginPath()
-            c.moveTo(u - 18, -22)
-            c.lineTo(u + 18, -22)
-            c.lineTo(u + 18, -13)
-            c.lineTo(u + 13, -8)
-            c.lineTo(u - (hdmi ? 13 : 18), -8)
-            if (hdmi) c.lineTo(u - 18, -13)
-            c.closePath()
+            for (let rib = -5; rib <= 5; rib++) c.fillRect(ventX + rib * 3.2 - .35, .8, .7, 28)
+            c.save()
+            c.translate(u,-12.2)
+            const port = hdmi ? hdmiPort : displayPort
             c.fillStyle = '#08090a'
-            c.fill()
+            c.fill(port)
             c.strokeStyle = wire ? '#c4d8e2' : '#676768'
-            c.lineWidth = 1.1
-            c.stroke()
-            c.fillStyle = '#3c3c3c'
-            c.fillRect(u - 12, -15, 24, 2.2)
-            c.fillStyle = '#655e4e'
-            for (let pin = -10; pin <= 10; pin += 2.2) c.fillRect(u + pin, -14, 0.8, 0.75)
+            c.lineWidth = .8
+            c.stroke(port)
+            c.fillStyle = '#444446'
+            const width = hdmi ? 19.2 : 23, tip = hdmi ? -.2 : 1
+            c.fillRect(-width/2, tip-.65, width, 1.3)
+            c.fillStyle = '#776f59'
+            for (let pin = 0; pin < 10; pin++) c.fillRect((pin - 4.5) * (width-2.8)/10, tip+.4, .45, .38)
+            c.restore()
           }
-          for (const u of [-96, 89]) for (const z of [-28, 28]) {
+          for (const u of [-84.3,84.9]) for (const z of [-24,24.8]) {
             c.beginPath()
-            c.arc(u, z, 3.3, 0, tau)
-            c.fillStyle = '#161719'
+            c.arc(u, z, 4.4, 0, tau)
+            c.fillStyle = '#353638'
             c.fill()
             c.strokeStyle = '#595b5e'
+            c.lineWidth = .5
             c.stroke()
-            c.fillStyle = '#393a3b'
-            c.fillRect(u - 1.5, z - 0.5, 3, 1)
+            c.beginPath()
+            for (let i = 0; i < 24; i++) {
+              const angle = tau*i/24, r = 1.65 + .46*Math.cos(6*angle)
+              const x = u + r*Math.cos(angle), y = z + r*Math.sin(angle)
+              if (!i) c.moveTo(x,y)
+              else c.lineTo(x,y)
+            }
+            c.closePath()
+            c.fillStyle = '#101113'
+            c.fill()
           }
           return
         }
@@ -533,21 +574,37 @@ export default function DevicePoster({ mode, preset }: { mode: SceneMode; preset
           c.fill()
         }
         if (i === 0) {
-          rounded(c, 34, -26, 52, 46, 3)
-          c.fillStyle = '#0e0e10'
+          rounded(c, 32.6, -28.2, 54.1, 43.2, 4)
+          c.fillStyle = grad(c, 34,-15,87,1, [[0,'#202125'], [.33,'#08090a'], [1,'#303034']])
           c.fill()
-          c.strokeStyle = '#48484a'
-          c.stroke()
           c.save()
-          c.translate(58, -2)
-          c.transform(1, 0, 0.20, 1, 0, 0)
-          rounded(c, -11, -18, 22, 36, 2)
-          c.fillStyle = '#36373a'
-          c.fill()
-          c.fillStyle = '#0b0c0d'
-          for (let col = 0; col < 2; col++) for (let pin = 0; pin < 6; pin++)
-            c.fillRect(-8 + col * 7.5, -15.5 + pin * 5.4, 5.7, 3.8)
-          for (let pin = 0; pin < 4; pin++) c.fillRect(7, -8 + pin * 4.2, 2, 2.2)
+          c.clip()
+          // Render the socket on its actual tilted mating plane. Parallax
+          // shifts the recessed pin tips against the keyed mouths on orbit.
+          if (project(.6,-.8,0)[2] > .035) {
+            const socketPoint = (u: number, v: number, depth: number) =>
+              pos(49.1 - .8*v + .6*depth, -91.3 - .6*v - .8*depth, travel - 6.5 + u)
+            const origin = socketPoint(0,0,0), u = socketPoint(1,0,0), v = socketPoint(0,1,0), d = socketPoint(0,0,1)
+            const ux = u[0]-origin[0], uy = u[1]-origin[1], vx = v[0]-origin[0], vy = v[1]-origin[1]
+            const dx = d[0]-origin[0], dy = d[1]-origin[1], area = ux*vy - uy*vx
+            const shiftX = (dx*vy - dy*vx)/area, shiftY = (ux*dy - uy*dx)/area
+            c.setTransform(px*ux,px*uy,px*vx,px*vy,px*origin[0],px*origin[1])
+            c.fillStyle = '#1c1d20'
+            c.fillRect(-4.15 - 3*shiftX, 8.35 - 3*shiftY, 8.3, 2.65)
+            rounded(c, -18.4,-10,36.8,18.7,.9)
+            c.fillStyle = wire ? '#54626b' : '#3a3b3e'
+            c.fill()
+            c.fillStyle = '#101113'
+            c.fill(powerWells)
+            c.clip(powerWells)
+            c.fillStyle = '#a89f8a'
+            for (let row = 0; row < 2; row++) for (let col = 0; col < 6; col++) {
+              const x = (col-2.5)*5.8 - 1.6*shiftX, y = row*5.8 - 1.5 - 1.6*shiftY
+              c.fillRect(x-.5,y-.5,1,1)
+            }
+            for (let pin = 0; pin < 4; pin++)
+              c.fillRect((pin-1.5)*3.8 - 3.4*shiftX, -7 - 3.4*shiftY, .6, .6)
+          }
           c.restore()
           c.save()
           c.scale(1, -1)
@@ -663,12 +720,12 @@ export default function DevicePoster({ mode, preset }: { mode: SceneMode; preset
           [0.68, titanium ? '#8e9095' : fanSide ? '#27282b' : '#5d5d61'],
           [1, wire ? '#708fa4' : fanSide ? '#393a3d' : '#8b8a8c'],
         ])
-        c.fill(face, 'evenodd')
+        c.fill(machinedFace, 'evenodd')
         if (grain && !wire) {
           c.save()
           if (fanSide) c.globalAlpha *= 0.27
           c.fillStyle = grain
-          c.fill(face, 'evenodd')
+          c.fill(machinedFace, 'evenodd')
           c.restore()
         }
         if (!wire && center * facing > 0) {
@@ -699,7 +756,7 @@ export default function DevicePoster({ mode, preset }: { mode: SceneMode; preset
             c.setTransform(px*(u[0]-origin[0]), px*(u[1]-origin[1]), px*(v[0]-origin[0]), px*(v[1]-origin[1]),
               px*origin[0], px*origin[1])
             c.beginPath()
-            c.rect(-110, a-.14, 220, b-a+.28)
+            c.rect(-117, a-.14, 234, b-a+.28)
             c.clip()
             c.fillStyle = grad(c, -104, 98, 86, 9, [
               [0, wire ? '#496678' : titanium ? '#939698' : fanSide ? '#303135' : sign > 0 ? '#68686b' : '#525256'],

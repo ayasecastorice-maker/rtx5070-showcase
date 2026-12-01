@@ -308,7 +308,7 @@ function DeviceScene({
       : memory.current.scan + T.MathUtils.clamp(goal - memory.current.scan, -scanStep, scanStep)
     device.uniforms.uScan.value = memory.current.scan
     device.uniforms.uLoad.value = state.load / 100
-    if (!state.reducedMotion)
+    if (!state.reducedMotion && !(mode === 'studio' && quality === 'Lite'))
       memory.current.rotation += dt * (mode === 'thermal' ? 0.8 + state.load * 0.047 : 0.32 + hero * 1.9)
     device.rotors[0].rotation.z = memory.current.rotation
     device.rotors[1].rotation.z = memory.current.rotation * 0.94 + 0.12
@@ -455,7 +455,7 @@ export default function WebGLStage({
       camera={{ position: [0, 0, 11.2], fov: 23, near: 0.07, far: 70 }}
       dpr={[1, quality === 'Ultra' ? 2 : quality === 'Balanced' ? 1.5 : 1]}
       gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
-      frameloop={visible && !reducedMotion ? 'always' : 'demand'}
+      frameloop={visible && !reducedMotion && !(mode === 'studio' && quality === 'Lite') ? 'always' : 'demand'}
       style={{
         position: 'absolute',
         inset: 0,

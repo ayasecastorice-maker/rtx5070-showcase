@@ -3,7 +3,8 @@ import { fanBladePoint } from './fanProfile'
 type Project = (x: number, y: number, z: number) => number[]
 const spanSteps = 17, chordSteps = 12
 const profile = Array.from({ length: (spanSteps + 1) * (chordSteps + 1) }, (_, i) => {
-  const span = Math.floor(i / (chordSteps + 1)) / spanSteps
+  const station = Math.floor(i / (chordSteps + 1)) / spanSteps
+  const span = (1 - Math.cos(station * Math.PI)) / 2
   const chord = (1 - Math.cos((i % (chordSteps + 1)) / chordSteps * Math.PI)) / 2
   const [x, y, z] = fanBladePoint(span, chord)
   const a = fanBladePoint(Math.max(0, span - .002), chord)
@@ -92,7 +93,7 @@ export function softwareRotor(fixedCamera: boolean) {
         out.x = half + sx*density
         out.y = half - sy*density
         out.z = sz
-        out.tone = 19 + 18*bounce + 47*key + 23*rim
+        out.tone = 17 + 17*bounce + 38*key + 21*rim
       }
       for (let i = 0; i < triangles.length; i += 3)
         paintTriangle(triangles[i], triangles[i+1], triangles[i+2], wire)

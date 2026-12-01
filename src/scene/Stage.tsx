@@ -124,7 +124,9 @@ export default function Stage({ mode, preset = 'obsidian' }: StageProps) {
     scrollMode && !sequenceFailed
       ? (assets[mode] ?? (lite || graphics === false || failed ? bundled : undefined))
       : undefined
-  const softwareView = lite && isSoftwareGPU() && !assets.model
+  // The studio is a stationary, interactive inspection view. Even a software
+  // WebGL2 driver can present the exact mesh there, drawing only on changes.
+  const softwareView = mode !== 'studio' && lite && isSoftwareGPU() && !assets.model
   const renderWebGL = near && capable && !failed && !sequence && !softwareView
   const [firstFrame, setFirstFrame] = useState(false)
   const sequenceReady = useCallback(() => setFirstFrame(true), [])
